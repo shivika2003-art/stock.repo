@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Stock Dashboard</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+  <style>
+    :root { --bg:#0f172a; --panel:#111827; --muted:#9ca3af; --txt:#e5e7eb; --line:#1f2937; --accent:#38bdf8; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--txt); font-family: system-ui, -apple-system, Segoe UI, Roboto; }
+    header { padding:14px 18px; border-bottom:1px solid var(--line); display:flex; align-items:center; justify-content:space-between; }
+    header h1 { margin:0; font-size:18px; }
+    header a { color: var(--accent); text-decoration: none; font-size: 13px; }
+    .wrap { display:grid; grid-template-columns: 230px 1fr; gap:16px; padding:16px; }
+    .card { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:12px; }
+    .list { max-height:75vh; overflow:auto; }
+    .item { padding:8px 10px; border-radius:10px; cursor:pointer; margin-bottom:6px; }
+    .item:hover { background:#0b2238; }
+    .item.active { outline:1px solid var(--accent); background:#0b2238; }
+    .muted { color: var(--muted); font-size: 13px; }
+    canvas { width:100%; height:420px; }
+    .toolbar { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
+    .btn { background:#0b2238; border:1px solid var(--line); color:var(--txt); border-radius:10px; padding:6px 10px; cursor:pointer; }
+    .btn:hover { outline:1px solid var(--accent); }
+    @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } .list { max-height:none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Stock Dashboard</h1>
+    <a href="/docs">API Docs</a>
+  </header>
+
+  <div class="wrap">
+    <!-- Left Panel -->
+    <div class="card">
+      <div class="muted" style="margin-bottom:8px;">Companies</div>
+      <div id="companyList" class="list"></div>
+    </div>
+
+    <!-- Right Panel -->
+    <div class="card">
+      <div class="toolbar">
+        <span class="muted">Window:</span>
+        <button class="btn" data-days="30">Last 30d</button>
+        <button class="btn" data-days="90">Last 90d</button>
+      </div>
+
+      <h2 id="title" style="margin:6px 0 8px;">Pick a company</h2>
+      <canvas id="chart"></canvas>
+      <div id="summary" class="muted" style="margin-top:10px;"></div>
+      <div id="error" style="margin-top:8px;color:#fca5a5;"></div>
+    </div>
+  </div>
+
+<script>
+let chart = null;
+let currentSymbol = null;
+let currentDays = 30;
+
+async function getJSON(url){
+  const r = await fetch(url);
+  if(!r.ok) throw new Error(await r.text());
+  return r.json();
+}
+
+async function loadCompanies(){
+  const companies = await getJSON('/companies');
+  const list = document.getElementById('companyList');
+  list.innerHTML = '';
+  companies.forEach(sym=>{
+    const div = document.createElement('div');
+    div.className = 'item';
+    div.textContent = sym;
+    div.onclick = () => selectCompany(sym);
+    list.appendChild(div);
+  });
+  if (companies.length) selectCompany(companies[0]);
+}
+
+function setActive(sym){
+  document.querySelectorAll('.item').forEach(el=>{
+    el.classList.toggle('active', el.textContent === sym);
+  });
+}
+
+async function selectCompany(sym){
+  currentSymbol = sym;
+  setActive(sym);
+  document.getElementById('error').textContent = '';
+  try {
+    const rows = await getJSON(`/data/${sym}`);
+    renderChart(sym, rows);
+    renderSummary(sym);
+  } catch (e) {
+    document.getElementById('error').textContent = `Failed to load ${sym}: ${e.message}`;
+  }
+}
+
+function renderChart(sym, rows){
+  const labels = rows.map(r => r.date);
+  const close = rows.map(r => r.close);
+
+  // Prediction point
+  const last = rows[rows.length - 1];
+  const predicted = last.predicted_close ? Number(last.predicted_close) : null;
+
+  const labelsExtended = [...labels];
+  const closeExtended = [...close];
+
+  if (predicted !== null) {
+    const nextDay = new Date(labels[labels.length - 1]);
+    nextDay.setDate(nextDay.getDate() + 1);
+    labelsExtended.push(nextDay.toISOString().split('T')[0]);
+    closeExtended.push(predicted);
+  }
+
+  const ctx = document.getElementById("chart");
+  if (chart) chart.destroy();
+
+  chart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: labelsExtended,
+      datasets: [
+        {
+          label: `${sym} Close`,
+          data: close,
+          borderColor: "#38bdf8",
+          borderWidth: 2,
+          tension: 0.2,
+        },
+        predicted !== null ? {
+          label: `Predicted Next Close`,
+          data: labelsExtended.map((_, i) => (i === labelsExtended.length - 1 ? predicted : null)),
+          borderColor: "#fbbf24",
+          backgroundColor: "#fbbf24",
+          borderWidth: 2,
+          pointRadius: 6,
+          pointHoverRadius: 8,
+        } : null
+      ].filter(Boolean),
+    },
+    options: {
+      responsive: true,
+      interaction: { mode: "index", intersect: false },
+      plugins: { tooltip: { callbacks: { label: (ctx) => ctx.dataset.label + ": " + Number(ctx.parsed.y).toFixed(2) }} }
+    }
+  });
+
+  document.getElementById('title').innerText = `${sym} — With Prediction`;
+}
+
+async function renderSummary(sym){
+  try {
+    const s = await getJSON(`/summary/${sym}`);
+    document.getElementById('summary').textContent =
+      `52W High: ${s.hi_52w.toFixed(2)} | 52W Low: ${s.lo_52w.toFixed(2)} | Avg Close: ${s.avg_close.toFixed(2)}`;
+  } catch {
+    document.getElementById('summary').textContent = '';
+  }
+}
+
+document.querySelectorAll('.btn').forEach(btn=>{
+  btn.onclick = async ()=>{
+    currentDays = Number(btn.dataset.days);
+    if (!currentSymbol) return;
+    try {
+      const rows = await getJSON(`/data/${currentSymbol}?days=${currentDays}`);
+      renderChart(currentSymbol, rows);
+    } catch (e) {
+      document.getElementById("error").textContent = e.message;
+    }
+  };
+});
+
+loadCompanies();
+</script>
+</body>
+</html>

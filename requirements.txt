@@ -1,0 +1,9 @@
+fastapi
+uvicorn
+pandas
+numpy
+yfinance
+plotly
+pydantic
+sqlite-utils
+python-multipart
